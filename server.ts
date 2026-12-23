@@ -2,11 +2,26 @@ import express from 'express';
 import path from 'path';
 import { createServer as createViteServer } from 'vite';
 import {
-  listResponders,
-  listSmsMessages,
-  saveResponders,
-  saveSmsMessages,
+  activateDbProfile,
+  createDbProfile,
+  createSqliteSmsMessage,
+  deleteDbProfile,
+  getDbProfileSecretById,
+  listDbProfiles,
+  listSqliteSmsMessages,
+  updateCachedRowCount,
+  updateDbProfile,
 } from './server/store.ts';
+import {
+  createActiveResponder,
+  deleteActiveResponder,
+  getActiveResponderById,
+  getAllActiveRespondersForExport,
+  patchActiveResponder,
+  queryActiveResponders,
+  testAndCountProfile,
+  updateActiveResponder,
+} from './server/dataSource.ts';
 import {
   computeAirplaneState,
   computePowerState,
@@ -15,17 +30,25 @@ import {
   validateSmsInput,
 } from './src/utils/responderLogic.ts';
 import {
+  formatRespondersCsv,
+  formatRespondersSql,
+  normalizePageLimit,
+  validateDbProfileInput,
+} from './src/utils/exportUtils.ts';
+import {
   RAT_OPTIONS,
+  type DbEngine,
+  type DbProfileInput,
   type RatType,
   type ResponderInput,
   type ResponderRecord,
-  type SmsMessage,
+  type SearchField,
 } from './src/types/responder.ts';
 
 const PORT = Number(process.env.PORT ?? 3000);
 const isProduction = process.env.NODE_ENV === 'production';
 
-function normalizeInput(body: Record<string, unknown>, existing?: ResponderRecord): ResponderInput {
+function normalizeResponderInput(body: Record<string, unknown>, existing?: ResponderRecord): ResponderInput {
   return {
     label: String(body.label ?? existing?.label ?? '').trim().slice(0, 100),
     imsi: String(body.imsi ?? '').trim(),
@@ -55,238 +78,387 @@ function normalizeInput(body: Record<string, unknown>, existing?: ResponderRecor
   };
 }
 
+function normalizeDbInput(body: Record<string, unknown>): DbProfileInput {
+  return {
+    name: String(body.name ?? '').trim(),
+    engine: String(body.engine ?? 'mariadb').trim() as DbEngine,
+    host: String(body.host ?? '').trim(),
+    port: Number(body.port ?? 3306),
+    database_name: String(body.database_name ?? '').trim(),
+    username: String(body.username ?? '').trim(),
+    password: typeof body.password === 'string' ? body.password : undefined,
+    table_name: String(body.table_name ?? 'RESPONDER').trim(),
+  };
+}
+
 function parsePositiveId(raw: string): number | null {
   if (!/^\d+$/.test(raw)) return null;
   const num = Number(raw);
   return Number.isSafeInteger(num) && num > 0 ? num : null;
 }
 
+function toPublicDbError(err: unknown): string {
+  const msg = err instanceof Error ? err.message : '';
+  if (msg.includes('ECONNREFUSED')) return 'Connection refused by database server.';
+  if (msg.includes('ETIMEDOUT') || msg.includes('TIMEOUT')) return 'Connection timed out while contacting the database.';
+  if (msg.includes('ER_ACCESS_DENIED_ERROR')) return 'Authentication failed for the provided database credentials.';
+  if (msg.includes('ER_NO_SUCH_TABLE')) return 'The specified RESPONDER table does not exist in that database.';
+  if (msg.includes('ER_BAD_DB_ERROR')) return 'The specified database name does not exist.';
+  if (msg.includes('ENOTFOUND')) return 'Database hostname could not be resolved.';
+  return 'Database request failed. Verify connection details and table schema.';
+}
+
 async function startServer(): Promise<void> {
   const app = express();
   app.use(express.json({ limit: '100kb' }));
 
-  app.get('/api/responders', (req, res) => {
-    const search = String(req.query.search ?? '').trim().toLowerCase();
-    const rat = String(req.query.rat ?? '').trim();
-    let rows = listResponders();
+  /* ==================== DATABASE PROFILES (LOCAL SQLITE) ==================== */
 
-    if (rat && RAT_OPTIONS.includes(rat as RatType)) {
-      rows = rows.filter((r) => r.rat === rat);
+  app.get('/api/databases', (_req, res) => {
+    try {
+      res.json({ data: listDbProfiles() });
+    } catch (err) {
+      console.error('Failed to list DB profiles:', err);
+      res.status(500).json({ error: 'Unable to read saved database profiles.' });
     }
-    if (search) {
-      rows = rows.filter(
-        (r) =>
-          r.imsi.toLowerCase().includes(search) ||
-          r.msisdn.toLowerCase().includes(search) ||
-          r.label.toLowerCase().includes(search) ||
-          r.tai.toLowerCase().includes(search) ||
-          r.lai.toLowerCase().includes(search) ||
-          r.gnbid.toLowerCase().includes(search),
-      );
-    }
-    res.json({ data: rows });
   });
 
-  app.get('/api/responders/:id', (req, res) => {
+  app.post('/api/databases', (req, res) => {
+    try {
+      const input = normalizeDbInput((req.body ?? {}) as Record<string, unknown>);
+      const errors = validateDbProfileInput(input);
+      if (Object.keys(errors).length > 0) {
+        res.status(400).json({ error: 'Validation failed.', errors });
+        return;
+      }
+      const created = createDbProfile(input);
+      res.status(201).json({ data: created });
+    } catch (err) {
+      console.error('Failed to create DB profile:', err);
+      res.status(500).json({ error: 'Unable to save database profile.' });
+    }
+  });
+
+  app.put('/api/databases/:id', (req, res) => {
+    try {
+      const id = parsePositiveId(req.params.id);
+      if (!id) {
+        res.status(400).json({ error: 'Invalid database profile ID.' });
+        return;
+      }
+      const input = normalizeDbInput((req.body ?? {}) as Record<string, unknown>);
+      const errors = validateDbProfileInput(input);
+      if (Object.keys(errors).length > 0) {
+        res.status(400).json({ error: 'Validation failed.', errors });
+        return;
+      }
+      const updated = updateDbProfile(id, input);
+      if (!updated) {
+        res.status(404).json({ error: 'Database profile not found.' });
+        return;
+      }
+      res.json({ data: updated });
+    } catch (err) {
+      console.error('Failed to update DB profile:', err);
+      res.status(500).json({ error: 'Unable to update database profile.' });
+    }
+  });
+
+  app.delete('/api/databases/:id', (req, res) => {
+    try {
+      const id = parsePositiveId(req.params.id);
+      if (!id) {
+        res.status(400).json({ error: 'Invalid database profile ID.' });
+        return;
+      }
+      const outcome = deleteDbProfile(id);
+      if (!outcome.deleted) {
+        if (outcome.reason === 'builtin') {
+          res.status(400).json({ error: 'The built-in Local SQLite database cannot be deleted.' });
+          return;
+        }
+        res.status(404).json({ error: 'Database profile not found.' });
+        return;
+      }
+      res.json({ data: { id } });
+    } catch (err) {
+      console.error('Failed to delete DB profile:', err);
+      res.status(500).json({ error: 'Unable to delete database profile.' });
+    }
+  });
+
+  app.post('/api/databases/:id/load', async (req, res) => {
+    const id = parsePositiveId(req.params.id);
+    if (!id) {
+      res.status(400).json({ error: 'Invalid database profile ID.' });
+      return;
+    }
+    const profile = getDbProfileSecretById(id);
+    if (!profile) {
+      res.status(404).json({ error: 'Database profile not found.' });
+      return;
+    }
+    try {
+      const rowCount = await testAndCountProfile(profile);
+      const activated = activateDbProfile(id, rowCount);
+      res.json({
+        data: {
+          activeDb: activated,
+          rowCount,
+        },
+      });
+    } catch (err) {
+      console.error('Failed to load DB profile:', err);
+      res.status(502).json({ error: toPublicDbError(err) });
+    }
+  });
+
+  /* ==================== RESPONDER EXPORT (MUST BE BEFORE :id) ==================== */
+
+  app.get('/api/responders/export', async (req, res) => {
+    const format = String(req.query.format ?? 'csv').toLowerCase();
+    if (format !== 'csv' && format !== 'sql') {
+      res.status(400).json({ error: 'Format must be csv or sql.' });
+      return;
+    }
+    try {
+      const { rows, tableName } = await getAllActiveRespondersForExport();
+      const dateStamp = new Date().toISOString().slice(0, 10);
+      if (format === 'csv') {
+        const csv = formatRespondersCsv(rows);
+        res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+        res.setHeader('Content-Disposition', `attachment; filename="${tableName}_export_${dateStamp}.csv"`);
+        res.send(csv);
+        return;
+      }
+      const sql = formatRespondersSql(rows, tableName);
+      res.setHeader('Content-Type', 'application/sql; charset=utf-8');
+      res.setHeader('Content-Disposition', `attachment; filename="${tableName}_export_${dateStamp}.sql"`);
+      res.send(sql);
+    } catch (err) {
+      console.error('Export failed:', err);
+      res.status(502).json({ error: toPublicDbError(err) });
+    }
+  });
+
+  /* ==================== RESPONDER CRUD & PAGINATION ==================== */
+
+  app.get('/api/responders', async (req, res) => {
+    try {
+      const search = String(req.query.search ?? '').trim();
+      const rawSearchBy = String(req.query.searchBy ?? 'all').trim();
+      const searchBy: SearchField =
+        rawSearchBy === 'imsi' || rawSearchBy === 'msisdn' ? rawSearchBy : 'all';
+      const rat = String(req.query.rat ?? '').trim();
+      const limit = normalizePageLimit(req.query.limit);
+      const rawPage = Number(req.query.page ?? 1);
+      const page = Number.isInteger(rawPage) && rawPage > 0 ? rawPage : 1;
+
+      const { data, total, profile } = await queryActiveResponders({
+        search,
+        searchBy,
+        rat,
+        page,
+        limit,
+      });
+
+      if (!search && (!rat || rat === 'ALL')) {
+        updateCachedRowCount(profile.id, total);
+      }
+
+      const totalPages = Math.max(1, Math.ceil(total / limit));
+      res.json({
+        data,
+        pagination: {
+          page: Math.min(page, totalPages),
+          limit,
+          total,
+          totalPages,
+        },
+        activeDb: {
+          id: profile.id,
+          name: profile.name,
+          engine: profile.engine,
+          table_name: profile.table_name,
+        },
+      });
+    } catch (err) {
+      console.error('Failed to query RESPONDER:', err);
+      res.status(502).json({ error: toPublicDbError(err) });
+    }
+  });
+
+  app.get('/api/responders/:id', async (req, res) => {
     const id = parsePositiveId(req.params.id);
     if (!id) {
       res.status(400).json({ error: 'Invalid subscriber ID.' });
       return;
     }
-    const found = listResponders().find((r) => r.id === id);
-    if (!found) {
-      res.status(404).json({ error: 'Subscriber not found.' });
-      return;
+    try {
+      const found = await getActiveResponderById(id);
+      if (!found) {
+        res.status(404).json({ error: 'Subscriber not found.' });
+        return;
+      }
+      res.json({ data: found });
+    } catch (err) {
+      console.error('Failed to get subscriber:', err);
+      res.status(502).json({ error: toPublicDbError(err) });
     }
-    res.json({ data: found });
   });
 
-  app.post('/api/responders', (req, res) => {
-    const input = normalizeInput((req.body ?? {}) as Record<string, unknown>);
+  app.post('/api/responders', async (req, res) => {
+    const input = normalizeResponderInput((req.body ?? {}) as Record<string, unknown>);
     const errors = validateResponderInput(input);
     if (Object.keys(errors).length > 0) {
       res.status(400).json({ error: 'Validation failed.', errors });
       return;
     }
-
-    const rows = listResponders();
-    if (rows.some((r) => r.imsi === input.imsi)) {
-      res.status(409).json({
-        error: 'A subscriber with this IMSI already exists.',
-        errors: { imsi: 'IMSI must be unique in RESPONDER.' },
-      });
-      return;
+    try {
+      const result = await createActiveResponder(input);
+      if (result.duplicate) {
+        res.status(409).json({
+          error: 'A subscriber with this IMSI already exists.',
+          errors: { imsi: 'IMSI must be unique in RESPONDER.' },
+        });
+        return;
+      }
+      res.status(201).json({ data: result.record });
+    } catch (err) {
+      console.error('Failed to create subscriber:', err);
+      res.status(502).json({ error: toPublicDbError(err) });
     }
-
-    const nextId = rows.reduce((max, r) => Math.max(max, r.id), 0) + 1;
-    const created: ResponderRecord = {
-      id: nextId,
-      label: input.label || `SIM ${input.imsi.slice(-4)}`,
-      imsi: input.imsi,
-      msisdn: input.msisdn,
-      subscriber_state: input.subscriber_state,
-      ps_subscriber_state: input.ps_subscriber_state,
-      eps_subscriber_state: input.eps_subscriber_state,
-      fiveg_subscriber_state: input.fiveg_subscriber_state,
-      rat: input.rat,
-      age_of_location: input.age_of_location,
-      ps_aol: input.ps_aol,
-      eps_aol: input.eps_aol,
-      mcc: input.mcc,
-      mnc: input.mnc,
-      lac: input.lac,
-      ci: input.ci,
-      gnbid: input.gnbid || '000000',
-      tai: input.tai,
-      lai: input.lai,
-      gnb_length: input.gnb_length,
-      longitude: input.longitude,
-      latitude: input.latitude,
-      type_of_shape: input.type_of_shape,
-      uncertainty_code: input.uncertainty_code,
-      power_on: input.power_on ?? true,
-      airplane_mode: input.airplane_mode ?? false,
-      updated_at: new Date().toISOString(),
-    };
-
-    rows.push(created);
-    saveResponders(rows);
-    res.status(201).json({ data: created });
   });
 
-  app.put('/api/responders/:id', (req, res) => {
+  app.put('/api/responders/:id', async (req, res) => {
     const id = parsePositiveId(req.params.id);
     if (!id) {
       res.status(400).json({ error: 'Invalid subscriber ID.' });
       return;
     }
-    const rows = listResponders();
-    const index = rows.findIndex((r) => r.id === id);
-    if (index === -1) {
-      res.status(404).json({ error: 'Subscriber not found.' });
-      return;
+    try {
+      const existing = await getActiveResponderById(id);
+      if (!existing) {
+        res.status(404).json({ error: 'Subscriber not found.' });
+        return;
+      }
+      const input = normalizeResponderInput((req.body ?? {}) as Record<string, unknown>, existing);
+      const errors = validateResponderInput(input);
+      if (Object.keys(errors).length > 0) {
+        res.status(400).json({ error: 'Validation failed.', errors });
+        return;
+      }
+      const result = await updateActiveResponder(id, input);
+      if (result.duplicate) {
+        res.status(409).json({
+          error: 'A subscriber with this IMSI already exists.',
+          errors: { imsi: 'IMSI must be unique in RESPONDER.' },
+        });
+        return;
+      }
+      res.json({ data: result.record });
+    } catch (err) {
+      console.error('Failed to update subscriber:', err);
+      res.status(502).json({ error: toPublicDbError(err) });
     }
-
-    const input = normalizeInput((req.body ?? {}) as Record<string, unknown>, rows[index]);
-    const errors = validateResponderInput(input);
-    if (Object.keys(errors).length > 0) {
-      res.status(400).json({ error: 'Validation failed.', errors });
-      return;
-    }
-
-    if (rows.some((r) => r.id !== id && r.imsi === input.imsi)) {
-      res.status(409).json({
-        error: 'A subscriber with this IMSI already exists.',
-        errors: { imsi: 'IMSI must be unique in RESPONDER.' },
-      });
-      return;
-    }
-
-    const updated: ResponderRecord = {
-      ...rows[index],
-      ...input,
-      label: input.label || `SIM ${input.imsi.slice(-4)}`,
-      gnbid: input.gnbid || '000000',
-      power_on: input.power_on ?? rows[index].power_on,
-      airplane_mode: input.airplane_mode ?? rows[index].airplane_mode,
-      updated_at: new Date().toISOString(),
-    };
-
-    rows[index] = updated;
-    saveResponders(rows);
-    res.json({ data: updated });
   });
 
-  app.patch('/api/responders/:id/rat', (req, res) => {
+  app.patch('/api/responders/:id/rat', async (req, res) => {
     const id = parsePositiveId(req.params.id);
     const nextRat = String(req.body?.rat ?? '').trim() as RatType;
     if (!id || !RAT_OPTIONS.includes(nextRat)) {
       res.status(400).json({ error: 'Valid subscriber ID and RAT (2G, 3G, 4G, 5G) are required.' });
       return;
     }
-
-    const rows = listResponders();
-    const index = rows.findIndex((r) => r.id === id);
-    if (index === -1) {
-      res.status(404).json({ error: 'Subscriber not found.' });
-      return;
+    try {
+      const existing = await getActiveResponderById(id);
+      if (!existing) {
+        res.status(404).json({ error: 'Subscriber not found.' });
+        return;
+      }
+      const patch = computeRatTransition(existing, nextRat);
+      const updated = await patchActiveResponder(id, patch);
+      res.json({ data: updated });
+    } catch (err) {
+      console.error('Failed to switch RAT:', err);
+      res.status(502).json({ error: toPublicDbError(err) });
     }
-
-    const patch = computeRatTransition(rows[index], nextRat);
-    rows[index] = { ...rows[index], ...patch };
-    saveResponders(rows);
-    res.json({ data: rows[index] });
   });
 
-  app.patch('/api/responders/:id/power', (req, res) => {
+  app.patch('/api/responders/:id/power', async (req, res) => {
     const id = parsePositiveId(req.params.id);
     if (!id || typeof req.body?.power_on !== 'boolean') {
       res.status(400).json({ error: 'Valid subscriber ID and boolean power_on are required.' });
       return;
     }
-
-    const rows = listResponders();
-    const index = rows.findIndex((r) => r.id === id);
-    if (index === -1) {
-      res.status(404).json({ error: 'Subscriber not found.' });
-      return;
+    try {
+      const existing = await getActiveResponderById(id);
+      if (!existing) {
+        res.status(404).json({ error: 'Subscriber not found.' });
+        return;
+      }
+      const patch = computePowerState(existing, req.body.power_on);
+      const updated = await patchActiveResponder(id, patch);
+      res.json({ data: updated });
+    } catch (err) {
+      console.error('Failed to toggle power:', err);
+      res.status(502).json({ error: toPublicDbError(err) });
     }
-
-    const patch = computePowerState(rows[index], req.body.power_on);
-    rows[index] = { ...rows[index], ...patch };
-    saveResponders(rows);
-    res.json({ data: rows[index] });
   });
 
-  app.patch('/api/responders/:id/airplane', (req, res) => {
+  app.patch('/api/responders/:id/airplane', async (req, res) => {
     const id = parsePositiveId(req.params.id);
     if (!id || typeof req.body?.airplane_mode !== 'boolean') {
       res.status(400).json({ error: 'Valid subscriber ID and boolean airplane_mode are required.' });
       return;
     }
-
-    const rows = listResponders();
-    const index = rows.findIndex((r) => r.id === id);
-    if (index === -1) {
-      res.status(404).json({ error: 'Subscriber not found.' });
-      return;
+    try {
+      const existing = await getActiveResponderById(id);
+      if (!existing) {
+        res.status(404).json({ error: 'Subscriber not found.' });
+        return;
+      }
+      const patch = computeAirplaneState(existing, req.body.airplane_mode);
+      const updated = await patchActiveResponder(id, patch);
+      res.json({ data: updated });
+    } catch (err) {
+      console.error('Failed to toggle airplane mode:', err);
+      res.status(502).json({ error: toPublicDbError(err) });
     }
-
-    const patch = computeAirplaneState(rows[index], req.body.airplane_mode);
-    rows[index] = { ...rows[index], ...patch };
-    saveResponders(rows);
-    res.json({ data: rows[index] });
   });
 
-  app.delete('/api/responders/:id', (req, res) => {
+  app.delete('/api/responders/:id', async (req, res) => {
     const id = parsePositiveId(req.params.id);
     if (!id) {
       res.status(400).json({ error: 'Invalid subscriber ID.' });
       return;
     }
-    const rows = listResponders();
-    const index = rows.findIndex((r) => r.id === id);
-    if (index === -1) {
-      res.status(404).json({ error: 'Subscriber not found.' });
-      return;
+    try {
+      const removed = await deleteActiveResponder(id);
+      if (!removed) {
+        res.status(404).json({ error: 'Subscriber not found.' });
+        return;
+      }
+      res.json({ data: removed });
+    } catch (err) {
+      console.error('Failed to delete subscriber:', err);
+      res.status(502).json({ error: toPublicDbError(err) });
     }
-    const [removed] = rows.splice(index, 1);
-    saveResponders(rows);
-    res.json({ data: removed });
   });
+
+  /* ==================== SMS LOGS (LOCAL SQLITE) ==================== */
 
   app.get('/api/sms', (req, res) => {
-    const msisdn = String(req.query.msisdn ?? '').trim();
-    let messages = listSmsMessages();
-    if (msisdn) {
-      messages = messages.filter(
-        (m) => m.sender_msisdn === msisdn || m.recipient_msisdn === msisdn,
-      );
+    try {
+      const msisdn = String(req.query.msisdn ?? '').trim();
+      res.json({ data: listSqliteSmsMessages(msisdn || undefined) });
+    } catch (err) {
+      console.error('Failed to list SMS:', err);
+      res.status(500).json({ error: 'Unable to load SMS logs.' });
     }
-    res.json({ data: messages });
   });
 
-  app.post('/api/sms', (req, res) => {
+  app.post('/api/sms', async (req, res) => {
     const responderId = Number(req.body?.responder_id);
     const recipient = String(req.body?.recipient_msisdn ?? '').trim();
     const bodyText = String(req.body?.body ?? '').trim();
@@ -297,35 +469,35 @@ async function startServer(): Promise<void> {
       return;
     }
 
-    const responder = listResponders().find((r) => r.id === responderId);
-    if (!responder) {
-      res.status(404).json({ error: 'Sender subscriber not found.' });
-      return;
-    }
-    if (!responder.power_on) {
-      res.status(409).json({ error: 'Cannot send SMS while the device is powered off.' });
-      return;
-    }
-    if (responder.airplane_mode) {
-      res.status(409).json({ error: 'Cannot send SMS while Airplane mode is active.' });
-      return;
-    }
+    try {
+      const responder = await getActiveResponderById(responderId);
+      if (!responder) {
+        res.status(404).json({ error: 'Sender subscriber not found.' });
+        return;
+      }
+      if (!responder.power_on) {
+        res.status(409).json({ error: 'Cannot send SMS while the device is powered off.' });
+        return;
+      }
+      if (responder.airplane_mode) {
+        res.status(409).json({ error: 'Cannot send SMS while Airplane mode is active.' });
+        return;
+      }
 
-    const messages = listSmsMessages();
-    const nextId = messages.reduce((max, m) => Math.max(max, m.id), 0) + 1;
-    const sms: SmsMessage = {
-      id: nextId,
-      responder_id: responder.id,
-      sender_msisdn: responder.msisdn,
-      recipient_msisdn: recipient,
-      body: bodyText,
-      rat_used: responder.rat,
-      status: 'delivered',
-      sent_at: new Date().toISOString(),
-    };
-    messages.push(sms);
-    saveSmsMessages(messages);
-    res.status(201).json({ data: sms });
+      const sms = createSqliteSmsMessage({
+        responder_id: responder.id,
+        sender_msisdn: responder.msisdn,
+        recipient_msisdn: recipient,
+        body: bodyText,
+        rat_used: responder.rat,
+        status: 'delivered',
+        sent_at: new Date().toISOString(),
+      });
+      res.status(201).json({ data: sms });
+    } catch (err) {
+      console.error('Failed to send SMS:', err);
+      res.status(500).json({ error: 'Unable to transmit SMS.' });
+    }
   });
 
   if (!isProduction) {

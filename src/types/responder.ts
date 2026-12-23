@@ -2,6 +2,11 @@ export type RatType = '2G' | '3G' | '4G' | '5G';
 
 export const RAT_OPTIONS: readonly RatType[] = ['2G', '3G', '4G', '5G'] as const;
 
+export const PAGE_SIZE_OPTIONS = [25, 50, 100] as const;
+export type PageSize = (typeof PAGE_SIZE_OPTIONS)[number];
+export type SearchField = 'all' | 'imsi' | 'msisdn';
+export type DbEngine = 'sqlite' | 'mariadb';
+
 export const SUBSCRIBER_STATES = [
   'assumedIdle',
   'camelBusy',
@@ -97,6 +102,44 @@ export interface ResponderInput {
   power_on?: boolean;
   airplane_mode?: boolean;
 }
+
+export interface PaginationMeta {
+  page: number;
+  limit: number;
+  total: number;
+  totalPages: number;
+}
+
+export interface DbProfile {
+  id: number;
+  name: string;
+  engine: DbEngine;
+  host: string;
+  port: number;
+  database_name: string;
+  username: string;
+  has_password: boolean;
+  table_name: string;
+  is_active: boolean;
+  is_builtin: boolean;
+  last_loaded_at: string | null;
+  row_count_cache: number | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface DbProfileInput {
+  name: string;
+  engine: DbEngine;
+  host: string;
+  port: number;
+  database_name: string;
+  username: string;
+  password?: string;
+  table_name: string;
+}
+
+export type DbValidationErrors = Partial<Record<keyof DbProfileInput, string>>;
 
 export interface SmsMessage {
   id: number;
