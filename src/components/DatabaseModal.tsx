@@ -1,7 +1,6 @@
 import { useEffect, useState } from 'react';
-import { X } from 'lucide-react';
+import { Eye, EyeOff, X } from 'lucide-react';
 import type {
-  DbEngine,
   DbProfile,
   DbProfileInput,
   DbValidationErrors,
@@ -47,13 +46,14 @@ export function DatabaseModal({
 }: DatabaseModalProps) {
   const [form, setForm] = useState<DbProfileInput>(makeDefaultProfile);
   const [errors, setErrors] = useState<DbValidationErrors>({});
+  const [showPassword, setShowPassword] = useState(false);
 
   useEffect(() => {
     if (!open) return;
     if (mode === 'edit' && initialProfile) {
       setForm({
         name: initialProfile.name,
-        engine: initialProfile.engine,
+        engine: initialProfile.is_builtin ? 'sqlite' : 'mariadb',
         host: initialProfile.host,
         port: initialProfile.port || 3306,
         database_name: initialProfile.database_name,
@@ -64,6 +64,7 @@ export function DatabaseModal({
     } else {
       setForm(makeDefaultProfile());
     }
+    setShowPassword(false);
     setErrors({});
   }, [open, mode, initialProfile]);
 
@@ -84,13 +85,16 @@ export function DatabaseModal({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    const validationErrors = validateDbProfileInput(form);
+    const payload: DbProfileInput = initialProfile?.is_builtin
+      ? { ...form, engine: 'sqlite' }
+      : { ...form, engine: 'mariadb' };
+    const validationErrors = validateDbProfileInput(payload);
     setErrors(validationErrors);
     if (Object.keys(validationErrors).length > 0) return;
-    await onSubmit(form);
+    await onSubmit(payload);
   };
 
-  const isSqlite = form.engine === 'sqlite';
+  const isLocalBuiltin = Boolean(initialProfile?.is_builtin && mode === 'edit');
   const inputClass =
     'mt-1 w-full rounded-lg border border-[#CBD5E1] bg-white px-3 py-2 text-xs text-[#0F172A] focus:border-[#0369A1] focus:outline-none';
   const monoInputClass = `${inputClass} font-mono tabular-nums`;
@@ -106,10 +110,16 @@ export function DatabaseModal({
         <div className="flex items-center justify-between border-b border-[#E2E6EC] px-6 py-4">
           <div>
             <h2 id="db-modal-title" className="text-base font-semibold text-[#0F172A]">
-              {mode === 'add' ? 'Add Database Connection' : `Edit ${initialProfile?.name}`}
+              {isLocalBuiltin
+                ? `Edit ${initialProfile?.name}`
+                : mode === 'add'
+                  ? 'Add MariaDB Connection'
+                  : `Edit MariaDB — ${initialProfile?.name}`}
             </h2>
             <p className="mt-0.5 text-xs text-[#64748B]">
-              Connection profiles are stored locally inside your SQLite database file.
+              {isLocalBuiltin
+                ? 'Configure the built-in local SQLite store used for your local environment.'
+                : 'MariaDB staging settings are saved locally in SQLite.'}
             </p>
           </div>
           <button
@@ -134,7 +144,7 @@ export function DatabaseModal({
             )}
 
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-              <div className="sm:col-span-2">
+              <div>
                 <label htmlFor="db-name" className="block text-xs font-medium text-[#475569]">
                   Profile Name *
                 </label>
@@ -150,25 +160,8 @@ export function DatabaseModal({
               </div>
 
               <div>
-                <label htmlFor="db-engine" className="block text-xs font-medium text-[#475569]">
-                  Engine *
-                </label>
-                <select
-                  id="db-engine"
-                  value={form.engine}
-                  disabled={Boolean(initialProfile?.is_builtin)}
-                  onChange={(e) => setField('engine', e.target.value as DbEngine)}
-                  className={inputClass}
-                >
-                  <option value="mariadb">MariaDB / MySQL</option>
-                  <option value="sqlite">Local SQLite</option>
-                </select>
-                <FieldError message={errors.engine} />
-              </div>
-
-              <div>
                 <label htmlFor="db-table" className="block text-xs font-medium text-[#475569]">
-                  Subscriber Table Name *
+                  Table Name *
                 </label>
                 <input
                   id="db-table"
@@ -182,11 +175,11 @@ export function DatabaseModal({
               </div>
             </div>
 
-            {!isSqlite && (
+            {!isLocalBuiltin && (
               <div className="grid grid-cols-1 gap-4 border-t border-[#F1F5F9] pt-4 sm:grid-cols-3">
                 <div className="sm:col-span-2">
                   <label htmlFor="db-host" className="block text-xs font-medium text-[#475569]">
-                    Host / IP Address *
+                    MariaDB Host *
                   </label>
                   <input
                     id="db-host"
@@ -232,7 +225,7 @@ export function DatabaseModal({
 
                 <div>
                   <label htmlFor="db-username" className="block text-xs font-medium text-[#475569]">
-                    Username *
+                    User *
                   </label>
                   <input
                     id="db-username"
@@ -249,19 +242,33 @@ export function DatabaseModal({
                   <label htmlFor="db-password" className="block text-xs font-medium text-[#475569]">
                     Password {mode === 'edit' && initialProfile?.has_password ? '(optional)' : ''}
                   </label>
-                  <input
-                    id="db-password"
-                    type="password"
-                    value={form.password ?? ''}
-                    onChange={(e) => setField('password', e.target.value)}
-                    placeholder={
-                      mode === 'edit' && initialProfile?.has_password
-                        ? 'Leave blank to keep saved password'
-                        : 'Enter database password'
-                    }
-                    className={inputClass}
-                    autoComplete="new-password"
-                  />
+                  <div className="relative mt-1">
+                    <input
+                      id="db-password"
+                      type={showPassword ? 'text' : 'password'}
+                      value={form.password ?? ''}
+                      onChange={(e) => setField('password', e.target.value)}
+                      placeholder={
+                        mode === 'edit' && initialProfile?.has_password
+                          ? 'Leave blank to keep saved password'
+                          : 'Enter MariaDB password'
+                      }
+                      className="w-full rounded-lg border border-[#CBD5E1] bg-white py-2 pl-3 pr-10 font-mono text-xs text-[#0F172A] focus:border-[#0369A1] focus:outline-none"
+                      autoComplete="new-password"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowPassword((prev) => !prev)}
+                      aria-label={showPassword ? 'Hide password' : 'Show password'}
+                      className="absolute right-2 top-1/2 -translate-y-1/2 rounded p-1 text-[#64748B] hover:text-[#0F172A]"
+                    >
+                      {showPassword ? (
+                        <EyeOff className="h-4 w-4" aria-hidden="true" />
+                      ) : (
+                        <Eye className="h-4 w-4" aria-hidden="true" />
+                      )}
+                    </button>
+                  </div>
                 </div>
               </div>
             )}
@@ -280,7 +287,7 @@ export function DatabaseModal({
               disabled={saving}
               className="rounded-lg bg-[#0F172A] px-5 py-2 text-xs font-medium text-white hover:bg-[#1E293B] disabled:opacity-60"
             >
-              {saving ? 'Saving...' : mode === 'add' ? 'Save Database' : 'Update Database'}
+              {saving ? 'Saving...' : mode === 'add' ? 'Save MariaDB Profile' : 'Update Profile'}
             </button>
           </div>
         </form>

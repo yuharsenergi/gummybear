@@ -25,9 +25,9 @@ export function DatabaseSettingsTab({
       {/* Toolbar */}
       <div className="flex flex-col gap-4 border-b border-[#E2E6EC] p-5 md:flex-row md:items-center md:justify-between">
         <div>
-          <h2 className="text-base font-semibold text-[#0F172A]">Database Connections</h2>
+          <h2 className="text-base font-semibold text-[#0F172A]">MariaDB Staging Connections</h2>
           <p className="mt-0.5 text-xs text-[#64748B]">
-            Stored locally in SQLite · Click Load to connect and populate the Subscriber Table from its RESPONDER table
+            Connection settings are stored locally in SQLite · Click Load to query the MariaDB staging RESPONDER table
           </p>
         </div>
 
@@ -62,18 +62,19 @@ export function DatabaseSettingsTab({
             <thead>
               <tr className="border-b border-[#E2E6EC] bg-[#F8FAFC] text-[11px] font-semibold text-[#475569]">
                 <th className="px-4 py-3 whitespace-nowrap">Profile Name</th>
-                <th className="px-3 py-3 whitespace-nowrap">Engine</th>
-                <th className="px-3 py-3 whitespace-nowrap">Host / Path</th>
+                <th className="px-3 py-3 whitespace-nowrap">Host</th>
+                <th className="px-3 py-3 whitespace-nowrap">Port</th>
                 <th className="px-3 py-3 whitespace-nowrap">Database / Table</th>
                 <th className="px-3 py-3 whitespace-nowrap">User</th>
+                <th className="px-3 py-3 whitespace-nowrap">Password</th>
                 <th className="px-3 py-3 text-right whitespace-nowrap">Rows</th>
-                <th className="px-3 py-3 whitespace-nowrap">Last Loaded</th>
                 <th className="px-4 py-3 text-right whitespace-nowrap">Actions</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-[#F1F5F9]">
               {profiles.map((profile) => {
                 const isConnecting = loadingProfileId === profile.id;
+                const isLocal = profile.engine === 'sqlite';
                 return (
                   <tr
                     key={profile.id}
@@ -90,39 +91,29 @@ export function DatabaseSettingsTab({
                           </span>
                         )}
                       </p>
-                      {profile.is_builtin && (
-                        <p className="mt-0.5 text-[11px] text-[#64748B]">Built-in local store</p>
-                      )}
+                      <p className="mt-0.5 text-[11px] text-[#64748B]">
+                        {isLocal ? 'Local SQLite store' : 'MariaDB staging'}
+                      </p>
                     </td>
-                    <td className="px-3 py-3 font-mono text-[11px] font-semibold text-[#334155] whitespace-nowrap">
-                      {profile.engine === 'sqlite' ? 'SQLite' : 'MariaDB'}
+                    <td className="px-3 py-3 font-mono text-[11px] text-[#334155] whitespace-nowrap">
+                      {profile.host || '—'}
                     </td>
                     <td className="px-3 py-3 font-mono text-[11px] text-[#334155] tabular-nums whitespace-nowrap">
-                      {profile.engine === 'sqlite'
-                        ? profile.host
-                        : `${profile.host}:${profile.port}`}
+                      {isLocal ? '—' : profile.port}
                     </td>
                     <td className="px-3 py-3 font-mono text-[11px] text-[#334155] whitespace-nowrap">
                       {profile.database_name} · <span className="text-[#0F172A]">{profile.table_name}</span>
                     </td>
                     <td className="px-3 py-3 font-mono text-[11px] text-[#334155] whitespace-nowrap">
-                      {profile.username || '—'}
-                      {profile.has_password ? ' (•••)' : ''}
+                      {isLocal ? '—' : profile.username || '—'}
+                    </td>
+                    <td className="px-3 py-3 font-mono text-[11px] text-[#64748B] whitespace-nowrap">
+                      {isLocal ? '—' : profile.has_password ? '••••••••' : 'None'}
                     </td>
                     <td className="px-3 py-3 text-right font-mono text-[11px] text-[#0F172A] tabular-nums whitespace-nowrap">
                       {profile.row_count_cache !== null
                         ? profile.row_count_cache.toLocaleString('en-US')
                         : '—'}
-                    </td>
-                    <td className="px-3 py-3 font-mono text-[11px] text-[#64748B] tabular-nums whitespace-nowrap">
-                      {profile.last_loaded_at
-                        ? new Date(profile.last_loaded_at).toLocaleString('en-GB', {
-                            day: '2-digit',
-                            month: 'short',
-                            hour: '2-digit',
-                            minute: '2-digit',
-                          })
-                        : 'Never'}
                     </td>
                     <td className="px-4 py-3 text-right whitespace-nowrap">
                       <div className="inline-flex items-center gap-1.5">
