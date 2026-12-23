@@ -1,0 +1,6 @@
+{
+  "name": "CellSim Desk",
+  "description": "Interactive mobile network handset simulator and RESPONDER subscriber database dashboard for RAT handover, power/airplane state, and SMS testing.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

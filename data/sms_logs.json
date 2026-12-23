@@ -1,0 +1,22 @@
+[
+  {
+    "id": 1,
+    "responder_id": 1,
+    "sender_msisdn": "628119001001",
+    "recipient_msisdn": "628159002002",
+    "body": "Handover check complete on gNB 0042A8 (5G SA).",
+    "rat_used": "5G",
+    "status": "delivered",
+    "sent_at": "2026-12-22T09:05:00.000Z"
+  },
+  {
+    "id": 2,
+    "responder_id": 2,
+    "sender_msisdn": "628159002002",
+    "recipient_msisdn": "628119001001",
+    "body": "ACK from Surabaya LTE node. Latency nominal.",
+    "rat_used": "4G",
+    "status": "delivered",
+    "sent_at": "2026-12-22T09:06:15.000Z"
+  }
+]
